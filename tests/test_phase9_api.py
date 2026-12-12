@@ -167,3 +167,63 @@ def test_unsafe_links_never_reach_the_ui(client: TestClient, url: str) -> None:
     assert client.get("/api/jd", params={"key": key}).json()["url"] == ""
     assert db.safe_url("https://ok.example/x") == "https://ok.example/x" and db.safe_url("HTTP://ok.example") == "HTTP://ok.example"
 
+
+
+def test_non_us_jobs_are_hidden_unless_the_owner_gave_them_a_status(client: TestClient) -> None:
+    us = store()
+    abroad = store(title="Data Scientist", source_id="2", url="https://example.test/2")
+    kept = store(title="ML Engineer", source_id="3", url="https://example.test/3")
+    with db.connect() as conn:
+        conn.execute("UPDATE jobs SET location = 'Kuwait City, Kuwait' WHERE key IN (?, ?)", (abroad, kept))
+    assert {j["key"] for j in client.get("/api/jobs").json()} == {us}
+    client.post("/api/job/status", json={"key": kept, "user_status": "applied"}, headers=HEADERS)
+    assert {j["key"] for j in client.get("/api/jobs").json()} == {us, kept}
+
+
+def test_job_type_filter_shows_only_that_type(client: TestClient) -> None:
+    intern = store(title="Machine Learning Intern", source_id="2", url="https://example.test/2")
+    store(title="Machine Learning Engineer", source_id="3", url="https://example.test/3")
+    assert {j["key"] for j in client.get("/api/jobs", params={"job_type": "temporary"}).json()} == {intern}
+    assert len(client.get("/api/jobs", params={"job_type": "permanent"}).json()) == 1
+    assert len(client.get("/api/jobs").json()) == 2
+    assert client.get("/api/jobs", params={"job_type": "contract"}).status_code == 422
+
+
+def owner_added(title: str, score: float) -> str:
+    item = RawListing(source="pasted", source_id=title, title=title, company="Fresenius", location="",
+                      description="Pasted description text.", url="")
+    with db.connect() as conn:
+        key, _ = db.insert_added_job(conn, item, None, job_type_override="permanent" if "Engineer" in title else None)
+        conn.execute("UPDATE jobs SET score = ? WHERE key = ?", (score, key))
+    return key
+
+
+def test_owner_added_jobs_always_show_whatever_the_score_type_or_limit(client: TestClient) -> None:
+    for n in range(5):
+        store(title=f"Machine Learning Intern {n}", source_id=f"s{n}", url=f"https://example.test/s{n}")
+    low = owner_added("Agentic AI Analytics Co-op Spring 2027", 45)
+    permanent = owner_added("Backend Engineer", 20)
+    rows = client.get("/api/jobs", params={"user_status": "new", "job_type": "temporary", "limit": 3}).json()
+    keys = [j["key"] for j in rows]
+    assert low in keys and permanent in keys and len(keys) == 3
+    assert keys[-1] == permanent and [j["rank"] for j in rows] == [1, 2, 3]  # still ranked by score
+    # "New only" (first seen in the latest scan) never hides a job the owner added.
+    assert {j["key"] for j in client.get("/api/jobs", params={"new_only": "true"}).json()} == {low, permanent}
+
+
+def test_job_type_override_column_is_added_to_old_databases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sqlite3
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    config.DATA_DIR.mkdir(parents=True)
+    old = sqlite3.connect(config.DATA_DIR / "forge.db")
+    old.execute("CREATE TABLE jobs (key TEXT PRIMARY KEY, title TEXT, company TEXT, location TEXT, url TEXT, canonical_url TEXT,"
+                " source TEXT, source_id TEXT, description TEXT, score REAL, score_breakdown_json TEXT, status TEXT NOT NULL DEFAULT 'seen',"
+                " user_status TEXT NOT NULL DEFAULT 'new', times_seen INTEGER NOT NULL DEFAULT 1, first_run INTEGER, last_run INTEGER,"
+                " closed INTEGER NOT NULL DEFAULT 0, jd_json TEXT, cv_path TEXT, board TEXT)")
+    old.execute("INSERT INTO jobs (key, title, location, source) VALUES ('k', 'ML Intern', 'Austin, TX', 'adzuna')")
+    old.commit()
+    old.close()
+    db.init_db()
+    with db.connect() as conn:
+        rows = db.list_jobs(conn, type_filter="temporary")
+    assert [(r["key"], r["job_type"], r["source_label"]) for r in rows] == [("k", "temporary", "")]

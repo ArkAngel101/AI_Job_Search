@@ -334,8 +334,8 @@ def test_secret_values_in_already_stored_links_are_cleaned_at_startup(tmp_path: 
     monkeypatch.delenv("ADZUNA_APP_KEY", raising=False)
     db.init_db()
     with db.connect() as conn:
-        conn.execute("INSERT INTO jobs (key, title, url) VALUES ('a', 't', ?)", (f"https://adzuna.example/1?utm_source={SECRETS['ADZUNA_APP_ID']}&x=1",))
-        conn.execute("INSERT INTO jobs (key, title, url) VALUES ('b', 't', 'https://other.example/2?x=1')")
+        conn.execute("INSERT INTO jobs (key, title, location, url) VALUES ('a', 't', 'Austin, TX', ?)", (f"https://adzuna.example/1?utm_source={SECRETS['ADZUNA_APP_ID']}&x=1",))
+        conn.execute("INSERT INTO jobs (key, title, location, url) VALUES ('b', 't', 'Austin, TX', 'https://other.example/2?x=1')")
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         rows = {r["key"]: r["url"] for r in client.get("/api/jobs").json()}
     assert rows == {"a": "https://adzuna.example/1?x=1", "b": "https://other.example/2?x=1"}

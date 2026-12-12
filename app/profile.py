@@ -22,10 +22,11 @@ class Profile(BaseModel):
         "AI Engineer", "Machine Learning Engineer", "ML Engineer", "Data Scientist",
         "Applied Scientist", "NLP Engineer", "Computer Vision Engineer",
         "ML Research Engineer", "Data Analyst", "MLOps Engineer",
+        "Software Engineer", "Software Engineering", "SWE",
     ])
     keywords: list[str] = Field(default_factory=lambda: [
         "machine learning", "data scientist", "AI engineer", "NLP", "computer vision",
-        "LLM", "deep learning", "MLOps", "PyTorch", "applied scientist",
+        "LLM", "deep learning", "MLOps", "PyTorch", "applied scientist", "software engineer",
     ])
     seniority: Seniority = "entry"
     # Seeded from skills.yaml until a CV is uploaded; CV skills are merged in, never overwriting edits.

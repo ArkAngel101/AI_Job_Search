@@ -27,6 +27,7 @@ LEVELS = ("entry", "mid", "senior", "lead", "principal", "manager")
 
 # Phrases collapsed into single tokens on both sides, so "Machine Learning" and "ML" match.
 _PHRASES = [
+    (r"software engineers?|software engineering|swe", "swe"),
     (r"machine learning operations", "mlops"), (r"machine learning", "ml"), (r"ml ops", "mlops"),
     (r"artificial intelligence", "ai"), (r"natural language processing", "nlp"), (r"large language models?", "llm"),
     (r"computer vision", "computervision"), (r"deep learning", "deeplearning"),

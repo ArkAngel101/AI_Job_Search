@@ -119,9 +119,9 @@ Not used: LinkedIn, Indeed, Google Jobs, and USAJOBS. Never scrape them.
 
 ### Target profile (defaults, editable in Settings)
 
-- **Country:** US only. Remote US roles count as in-country.
-- **Titles:** AI Engineer, Machine Learning Engineer, ML Engineer, Data Scientist, Applied Scientist, NLP Engineer, Computer Vision Engineer, ML Research Engineer, Data Analyst, MLOps Engineer.
-- **Search keywords (1-2 words each):** `machine learning`, `data scientist`, `AI engineer`, `NLP`, `computer vision`, `LLM`, `deep learning`, `MLOps`, `PyTorch`, `applied scientist`.
+- **Country:** US only. Remote US roles count as in-country. Strict: a listing is kept only when its location is clearly US or remote-US. A bare "Remote", "Worldwide", "N/A", an empty location, or an unlisted country is dropped. Adzuna (a US-only API) and jobs the owner pasted are exempt. Non-US jobs already stored stay hidden from New jobs unless the owner gave them a status (`app/scout/location.py: is_us_job`).
+- **Titles:** AI Engineer, Machine Learning Engineer, ML Engineer, Data Scientist, Applied Scientist, NLP Engineer, Computer Vision Engineer, ML Research Engineer, Data Analyst, MLOps Engineer, Software Engineer, Software Engineering, SWE (added later at the owner's request; all three count as one "swe" title token in scoring).
+- **Search keywords (1-2 words each):** `machine learning`, `data scientist`, `AI engineer`, `NLP`, `computer vision`, `LLM`, `deep learning`, `MLOps`, `PyTorch`, `applied scientist`, `software engineer`.
 - **Seniority:** `entry`. Intern, co-op, new grad, entry-level, junior, and associate get full credit. Mid gets partial. Senior, staff, principal, lead, and director are penalized. Settings can switch to `any` (no level preference). Allowed values: `entry | mid | senior | lead | principal | manager | any`.
 - **Skills (scoring_skills):** a default list seeded from `skills.yaml` until a CV is uploaded; CV-derived skills then merge in without overwriting anything edited in Settings.
 - **Thresholds:** first_cut 50, final 65.
@@ -201,7 +201,7 @@ AI_Job_Search/            (project root)
 
 **Build** `db.py` with these SQLite tables, created if missing:
 
-- `jobs(key PRIMARY KEY, title, company, location, url, canonical_url, source, source_id, description, score, score_breakdown_json, status, user_status, times_seen, first_run, last_run, closed, jd_json, cv_path)`
+- `jobs(key PRIMARY KEY, title, company, location, url, canonical_url, source, source_id, description, score, score_breakdown_json, status, user_status, times_seen, first_run, last_run, closed, jd_json, cv_path)`, plus `board` (Phase 3) and `source_label`, `job_type_override` (owner-entered jobs, 2026-12-12)
   - `status` only moves forward: `seen`, `matched`, `read`, `tailored`. It never downgrades.
   - `user_status`: `new | interested | later | applied | interview | rejected | expired | not_applicable` (`later` = "maybe later", `expired` = "job expired", `not_applicable` = "not applicable"; added after Phase 11 at the owner's request).
 - `runs(id, trigger, status, started_at, ended_at, summary_json)`
@@ -297,7 +297,7 @@ Add a CLI or test helper that prints the top 10 of a scored fixture set with bre
 - Endpoints:
   - `POST /api/run` starts a find.
   - `GET /api/run-status` returns the current or last run, with per-source progress.
-  - `GET /api/jobs` returns ranked rows `{rank, score, title, company, location, url, source, new, times_seen, closed, status, user_status, key}` with filters (including `user_status=<value>` and `exclude_new=true`).
+  - `GET /api/jobs` returns ranked rows `{rank, score, title, company, location, url, source, new, times_seen, closed, status, user_status, key}` with filters (including `user_status=<value>`, `exclude_new=true`, and `job_type=temporary|permanent`). Jobs the owner added (pasted text or link) are exempt from the `new_only` and `job_type` filters and are never cut off by `limit`, whatever their score. Rows also carry `source_label` (the source the owner typed, or "").
   - `GET /api/overview` returns counts: found, matched, read, tailored, known total, new in last run.
 
 **Done when**
@@ -389,7 +389,7 @@ Pure DOM, no framework, no build step. Poll the API every few seconds while a ru
 
 **Pages**
 - **Overview:** counts (found, matched, read, tailored, known total), a four-stage funnel, four agent cards (name, role, status LIVE/WORKING/IDLE, task count, success rate, last action, model; glow while working, driven by backend state), and a scrolling activity stream (agent pill, task text, model, completed/failed, time).
-- **Jobs:** "Scan now" button with a scanning state and per-source progress. A "paste URL or text" box. The ranked list is split into two stacked sections: **New jobs** (`user_status = new`) and **Other jobs** (every other status, with a status filter; changing a job's status moves it between the sections). Each section is a table: rank, score pill (green at 65+, gold at 50-64), role, type (Temporary for internship, co-op, apprentice, trainee, temporary or seasonal titles, else Permanent; decided from the title only, `app/scout/job_type.py`), company, location, source, status dropdown (persisted), flags (NEW, xN seen, CLOSED, sponsorship warning, CV done), actions (Tailor with cost confirmation, JD drawer, CV view, DOC, PDF, original posting link). A legend under the table. A filter for new only and hide closed.
+- **Jobs:** "Scan now" button with a scanning state and per-source progress. A "paste URL or text" box. In text mode the owner can also enter title, company, location, source (free text with suggestions such as LinkedIn or Handshake, stored in `jobs.source_label` and shown in the Source column), and type (detect from title, Temporary, or Permanent, stored in `jobs.job_type_override`; the owner's choice wins over the title rule). Added at the owner's request on 2026-12-12. The ranked list is split into two stacked sections: **New jobs** (`user_status = new`) and **Other jobs** (every other status, with a status filter; changing a job's status moves it between the sections). Every column header except Actions sorts the table on click (click again to reverse); New jobs start with Temporary jobs first, then best score. Each section is a table: rank, score pill (green at 65+, gold at 50-64), role, type (Temporary for internship, co-op, apprentice, trainee, temporary or seasonal titles, else Permanent; decided from the title only, `app/scout/job_type.py`), company, location, source, status dropdown (persisted), flags (NEW, xN seen, CLOSED, sponsorship warning, CV done), actions (Tailor with cost confirmation, JD drawer, CV view, DOC, PDF, original posting link). A legend under the table. A filter for new only and hide closed, and a Type filter for New jobs (temporary only, permanent only, all types). For now it defaults to **temporary only** at the owner's request (2026-12-12). Jobs the owner added always show.
 - **CV:** drop zone, building state, base CV preview, the detected contact items (editable, with the detected name for confirmation), and a "Preview sanitized text" view showing exactly what will be sent to Claude.
 - **Settings:** see Phase 10.
 

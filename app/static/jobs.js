@@ -7,9 +7,20 @@
   const statusLabel = (s) => STATUS_LABEL[s] || s;
   const SOURCE_LABEL = {
     greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", workable: "Workable", adzuna: "Adzuna",
-    remotive: "Remotive", remoteok: "RemoteOK", themuse: "The Muse", jobicy: "Jobicy",
+    remotive: "Remotive", remoteok: "RemoteOK", themuse: "The Muse", jobicy: "Jobicy", pasted: "Pasted", web: "Web link",
   };
-  const filters = { newOnly: false, hideClosed: false, q: "", otherStatus: "" };
+  // Suggestions for the Source box when adding a job by hand (any text is allowed).
+  const SOURCE_SUGGESTIONS = ["LinkedIn", "Indeed", "Handshake", "Company website", "Glassdoor", "Wellfound", "Referral", "Career fair", "University job board"];
+  const sourceName = (job) => job.source_label || SOURCE_LABEL[job.source] || job.source;
+  // jobType "temporary": for now New jobs show internships/co-ops only. Jobs you add yourself always show.
+  const filters = { newOnly: false, hideClosed: false, q: "", otherStatus: "", jobType: "temporary" };
+  // Click a column header to sort. New jobs start with temporary (internship/co-op) jobs on top, best score first.
+  const sorts = { new: { col: "type", dir: "asc" }, other: { col: "score", dir: "desc" } };
+  const data = { new: null, other: null };  // last loaded result of each section, so sorting needs no reload
+  const TYPE_ORDER = { temporary: 0, permanent: 1 };
+  const FIRST_CLICK_DIR = { score: "desc", flags: "desc" };
+  const COLUMNS = [["rank", "#"], ["score", "Score"], ["role", "Role"], ["type", "Type"], ["company", "Company"],
+    ["location", "Location"], ["source", "Source"], ["status", "Status"], ["flags", "Flags"], ["actions", "Actions"]];
   let container = null;
   let stopListening = null;
   let flashKey = null;
@@ -55,9 +66,16 @@
   function pasteCard() {
     const url = h("input", { type: "text", id: "paste-url", placeholder: "Paste a job link (https://...)", "aria-label": "Job link" });
     const text = h("textarea", { id: "paste-text", class: "hidden", placeholder: "Paste the job description text here", "aria-label": "Job description text" });
-    const extra = h("div", { id: "paste-extra", class: "row hidden", style: { marginTop: "8px" } },
-      h("input", { type: "text", id: "paste-title", placeholder: "Job title (optional)", "aria-label": "Job title" }),
-      h("input", { type: "text", id: "paste-company", placeholder: "Company (optional)", "aria-label": "Company" }));
+    const extra = h("div", { id: "paste-extra", class: "paste-extra hidden" },
+      h("input", { type: "text", id: "paste-title", maxlength: "200", placeholder: "Job title (optional)", "aria-label": "Job title" }),
+      h("input", { type: "text", id: "paste-company", maxlength: "200", placeholder: "Company (optional)", "aria-label": "Company" }),
+      h("input", { type: "text", id: "paste-location", maxlength: "200", placeholder: "Location, e.g. Boston, MA (optional)", "aria-label": "Location" }),
+      h("input", { type: "text", id: "paste-source", maxlength: "60", list: "paste-source-list", placeholder: "Source, e.g. LinkedIn (optional)", "aria-label": "Source" }),
+      h("datalist", { id: "paste-source-list" }, SOURCE_SUGGESTIONS.map((s) => h("option", { value: s }))),
+      h("select", { id: "paste-type", "aria-label": "Job type" },
+        h("option", { value: "" }, "Type: detect from title"),
+        h("option", { value: "temporary" }, "Temporary (internship, co-op)"),
+        h("option", { value: "permanent" }, "Permanent")));
     const message = h("div", { id: "paste-message", class: "small", style: { marginTop: "8px" } });
     const offer = h("div", { id: "paste-offer" });
     const toggle = h("button", { class: "btn small", type: "button", onclick: () => showText(true) }, "Paste text instead");
@@ -67,8 +85,10 @@
       toggle.classList.toggle("hidden", show);
     };
     const add = h("button", { class: "btn primary", id: "paste-add", type: "button", onclick: async () => {
+      const field = (id) => ($(id).value || "").trim() || null;
       const body = { url: url.value.trim() || null, text: text.value.trim() || null,
-        title: ($("#paste-title").value || "").trim() || null, company: ($("#paste-company").value || "").trim() || null };
+        title: field("#paste-title"), company: field("#paste-company"), location: field("#paste-location"),
+        source: field("#paste-source"), job_type: field("#paste-type") };
       if (!body.url && !body.text) { message.textContent = "Paste a link or the job description first."; return; }
       add.disabled = true;
       Forge.clear(message).append(h("span", { class: "spinner" }), "Reading the job...");
@@ -84,6 +104,7 @@
       message.append(h("span", { class: "pill good" }, result.data.created ? "Added" : "Already known"), " ",
         `${job.title} at ${job.company}`, result.data.partial ? " (partial: the page could not be fully read)" : "");
       url.value = ""; text.value = "";
+      ["#paste-title", "#paste-company", "#paste-location", "#paste-source", "#paste-type"].forEach((id) => { $(id).value = ""; });
       flashKey = result.data.key;
       if (result.data.offer_add_board) renderOffer(offer, result.data.offer_add_board);
       loadJobs();
@@ -108,6 +129,10 @@
     return h("div", { class: "row", style: { marginBottom: "12px" } },
       h("input", { type: "search", id: "filter-q", placeholder: "Search title or company", value: filters.q, "aria-label": "Search jobs",
         style: { maxWidth: "260px" }, oninput: (e) => { filters.q = e.target.value; clearTimeout(searchTimer); searchTimer = setTimeout(loadJobs, 250); } }),
+      h("label", { class: "check" }, "Type",
+        h("select", { id: "filter-type", "aria-label": "Filter new jobs by type", onchange: (e) => { filters.jobType = e.target.value; loadJobs(); } },
+          [["temporary", "temporary only"], ["permanent", "permanent only"], ["", "all types"]].map(([value, label]) =>
+            h("option", { value, selected: value === filters.jobType }, label)))),
       h("label", { class: "check" }, h("input", { type: "checkbox", id: "filter-new", checked: filters.newOnly,
         onchange: (e) => { filters.newOnly = e.target.checked; loadJobs(); } }), "New only"),
       h("label", { class: "check" }, h("input", { type: "checkbox", id: "filter-closed", checked: filters.hideClosed,
@@ -172,19 +197,56 @@
       h("td", {}, typeCell(job)),
       h("td", {}, h("div", { class: "ellipsis", title: job.company }, job.company)),
       h("td", {}, h("div", { class: "ellipsis muted", title: job.location }, job.location || "–")),
-      h("td", {}, h("span", { class: "faint source", title: SOURCE_LABEL[job.source] || job.source }, SOURCE_LABEL[job.source] || job.source)),
+      h("td", {}, h("span", { class: "faint source", title: sourceName(job) }, sourceName(job))),
       h("td", {}, statusSelect(job)),
       h("td", {}, flagsCell(job)),
       h("td", {}, actionsCell(job)));
   }
 
-  function table(jobs, id, emptyText) {
+  function sortValue(job, col) {
+    switch (col) {
+      case "rank": return job.rank;
+      case "score": return job.score || 0;
+      case "role": return (job.title || "").toLowerCase();
+      case "type": return TYPE_ORDER[job.job_type] ?? 2;
+      case "company": return (job.company || "").toLowerCase();
+      case "location": return (job.location || "").toLowerCase();
+      case "source": return (sourceName(job) || "").toLowerCase();
+      case "status": return USER_STATUSES.indexOf(job.user_status);
+      case "flags": return (job.new ? 1 : 0) + (job.times_seen > 1 ? 1 : 0) + (job.closed ? 1 : 0) + (job.needs_sponsorship ? 1 : 0) + (job.status === "tailored" ? 1 : 0);
+      default: return 0;
+    }
+  }
+
+  function sortedJobs(jobs, { col, dir }) {
+    const sign = dir === "desc" ? -1 : 1;
+    const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+    return [...jobs].sort((a, b) => {
+      const va = sortValue(a, col), vb = sortValue(b, col);
+      const blankA = va === "", blankB = vb === "";  // empty text always sorts last
+      if (blankA !== blankB) return blankA ? 1 : -1;
+      return sign * cmp(va, vb) || cmp(b.score || 0, a.score || 0) || cmp(a.rank, b.rank);
+    });
+  }
+
+  function sortHeader(section, col, label) {
+    if (col === "actions") return h("th", { class: `col-${col}` }, label);
+    const current = sorts[section];
+    const active = current.col === col;
+    const arrow = active ? (current.dir === "asc" ? "▲" : "▼") : "↕";
+    return h("th", { class: `col-${col}`, "aria-sort": active ? (current.dir === "asc" ? "ascending" : "descending") : "none" },
+      h("button", { class: `sort-btn${active ? " active" : ""}`, type: "button", dataset: { sort: col }, title: `Sort by ${label}`,
+        onclick: () => {
+          sorts[section] = active ? { col, dir: current.dir === "asc" ? "desc" : "asc" } : { col, dir: FIRST_CLICK_DIR[col] || "asc" };
+          renderTables();
+        } }, label, h("span", { class: "sort-arrow" }, arrow)));
+  }
+
+  function table(jobs, id, emptyText, section) {
     if (!jobs.length) return h("div", { class: "empty", id: `${id}-empty` }, emptyText);
-    const cols = [["rank", "#"], ["score", "Score"], ["role", "Role"], ["type", "Type"], ["company", "Company"], ["location", "Location"],
-      ["source", "Source"], ["status", "Status"], ["flags", "Flags"], ["actions", "Actions"]];
     return h("div", { class: "table-wrap" }, h("table", { class: "jobs", id },
-      h("thead", {}, h("tr", {}, cols.map(([c, label]) => h("th", { class: `col-${c}` }, label)))),
-      h("tbody", {}, jobs.map(jobRow))));
+      h("thead", {}, h("tr", {}, COLUMNS.map(([c, label]) => sortHeader(section, c, label)))),
+      h("tbody", {}, sortedJobs(jobs, sorts[section]).map(jobRow))));
   }
 
   function legend() {
@@ -205,22 +267,29 @@
     const fresh = base();
     fresh.set("user_status", "new");
     if (filters.newOnly) fresh.set("new_only", "true");
+    if (filters.jobType) fresh.set("job_type", filters.jobType);
     const other = base();
     if (filters.otherStatus) other.set("user_status", filters.otherStatus);
     else other.set("exclude_new", "true");
     const [newResult, otherResult] = await Promise.all([Forge.api(`/api/jobs?${fresh}`), Forge.api(`/api/jobs?${other}`)]);
+    data.new = newResult;
+    data.other = otherResult;
+    renderTables();
+    flashKey = null;
+  }
+
+  function renderTables() {
     const newSlot = container && $("#jobs-slot");
     const otherSlot = container && $("#other-slot");
-    if (!newSlot || !otherSlot) return;
-    const fill = (slot, result, id, emptyText, extra) => {
+    if (!newSlot || !otherSlot || !data.new || !data.other) return;
+    const fill = (slot, result, id, emptyText, section, extra) => {
       Forge.clear(slot);
       if (!result.ok) { slot.append(h("div", { class: "notice bad" }, Forge.detail(result))); return; }
-      slot.append(table(result.data, id, emptyText), extra || []);
+      slot.append(table(result.data, id, emptyText, section), extra || []);
     };
-    fill(newSlot, newResult, "jobs-table", "No new jobs. Press Scan now, or add a job above.", legend());
-    fill(otherSlot, otherResult, "other-table", filters.otherStatus
-      ? `No jobs marked "${statusLabel(filters.otherStatus)}".` : "Nothing here yet. Jobs you mark interested, maybe later, applied, interview, rejected, expired or not applicable appear here.");
-    flashKey = null;
+    fill(newSlot, data.new, "jobs-table", filters.jobType ? `No new ${filters.jobType} jobs. Press Scan now, add a job above, or change the Type filter.` : "No new jobs. Press Scan now, or add a job above.", "new", legend());
+    fill(otherSlot, data.other, "other-table", filters.otherStatus
+      ? `No jobs marked "${statusLabel(filters.otherStatus)}".` : "Nothing here yet. Jobs you mark interested, maybe later, applied, interview, rejected, expired or not applicable appear here.", "other");
   }
 
   function renderScan() {
@@ -242,7 +311,7 @@
     const link = Forge.safeUrl(d.url);
     const jd = d.jd;
     drawer.body.append(
-      h("div", { class: "muted" }, `${d.company} · ${d.location || "location not listed"} · ${SOURCE_LABEL[d.source] || d.source}`),
+      h("div", { class: "muted" }, `${d.company} · ${d.location || "location not listed"} · ${sourceName(d)}`),
       h("div", { class: "row", style: { marginTop: "8px" } }, scoreCell({ score: d.score || 0 }), link ? h("a", { href: link, target: "_blank", rel: "noopener noreferrer" }, "Open the original posting ↗") : null),
       !d.read ? h("div", { class: "notice warn", style: { marginTop: "12px" } },
         "This job has not been read yet. Reading happens for free when you press Tailor. The listing text is shown below.") : null,

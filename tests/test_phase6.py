@@ -667,3 +667,24 @@ def test_second_address_is_tried_when_the_first_refuses() -> None:
     page = fetch_public_page("https://a.example/", resolver=resolver({"a.example": ["1.1.1.1", "8.8.8.8"]}),
                              transport=httpx.MockTransport(handler))
     assert page.text == "second"
+
+
+def test_add_job_endpoint_keeps_manual_location_source_and_type(client: TestClient) -> None:
+    body = {"text": TEXT, "title": "Analytics Co-op", "company": "Beta Labs", "location": "Boston, MA",
+            "source": "LinkedIn", "job_type": "permanent"}
+    resp = client.post("/api/add-job", json=body, headers=HEADERS)
+    assert resp.status_code == 200
+    job = resp.json()["job"]
+    # The owner's type wins over the title ("Co-op" would otherwise be temporary).
+    assert (job["location"], job["source"], job["source_label"], job["job_type"]) == ("Boston, MA", "pasted", "LinkedIn", "permanent")
+    assert client.get("/api/jd", params={"key": job["key"]}).json()["source_label"] == "LinkedIn"
+
+
+def test_add_job_endpoint_detects_type_when_not_given(client: TestClient) -> None:
+    job = client.post("/api/add-job", json={"text": TEXT, "title": "Data Science Co-op Spring 2027"}, headers=HEADERS).json()["job"]
+    assert job["job_type"] == "temporary" and job["source_label"] == ""
+
+
+def test_add_job_endpoint_rejects_bad_manual_fields(client: TestClient) -> None:
+    assert client.post("/api/add-job", json={"text": TEXT, "job_type": "contract"}, headers=HEADERS).status_code == 422
+    assert client.post("/api/add-job", json={"text": TEXT, "source": "x" * 61}, headers=HEADERS).status_code == 422

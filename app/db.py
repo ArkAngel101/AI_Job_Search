@@ -12,10 +12,12 @@ from app import config
 from app.scout.dedup import MergedListing, canonical_url, is_better, job_key
 from app.scout.dedup import aliases as listing_aliases
 from app.scout.job_type import job_type
+from app.scout.location import OWNER_ADDED_SOURCES, is_us_job
 from app.scout.models import RawListing
 
 # Job status only moves forward through this order.
 JOB_STATUSES = ("seen", "matched", "read", "tailored")
+JOB_TYPES = ("temporary", "permanent")
 USER_STATUSES = ("new", "interested", "later", "applied", "interview", "rejected", "expired", "not_applicable")
 AGENTS = ("forge", "scout", "job-reader", "cv-adapter")
 ACTIVITY_STATUSES = ("completed", "failed")
@@ -54,7 +56,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     closed INTEGER NOT NULL DEFAULT 0,
     jd_json TEXT,
     cv_path TEXT,
-    board TEXT
+    board TEXT,
+    source_label TEXT,       -- source name the owner typed for a job they added (e.g. "LinkedIn")
+    job_type_override TEXT   -- "temporary" or "permanent" when the owner set it; NULL = decided from the title
 );
 
 -- Every identity a job has been seen under (id, canonical url, fuzzy key), so later
@@ -145,6 +149,8 @@ def connect() -> Iterator[sqlite3.Connection]:
     """Open a connection; commit on success, roll back on error, always close."""
     conn = sqlite3.connect(db_path(), timeout=5.0)
     conn.row_factory = sqlite3.Row
+    conn.create_function("is_us_job", 2, is_us_job, deterministic=True)
+    conn.create_function("job_type", 1, job_type, deterministic=True)
     try:
         yield conn
         conn.commit()
@@ -169,6 +175,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     job_columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
     if "board" not in job_columns:  # added in Phase 3
         conn.execute("ALTER TABLE jobs ADD COLUMN board TEXT")
+    for column in ("source_label", "job_type_override"):  # added for jobs the owner enters by hand
+        if column not in job_columns:
+            conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} TEXT")
     _widen_user_status(conn)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_board ON jobs (board)")
 
@@ -389,8 +398,14 @@ def upsert_seen(
     return key, False
 
 
+# Jobs the owner added (pasted text or a pasted link) always show in the list, whatever their score or type.
+_OWNER_ADDED_SQL = f"source IN ({_in_list(tuple(sorted(OWNER_ADDED_SOURCES)))})"
+# The owner's choice wins over the title-based guess.
+_JOB_TYPE_SQL = "COALESCE(job_type_override, job_type(title))"
+
 _SUMMARY_COLUMNS = (
-    "key, title, company, location, url, source, score, times_seen, closed, status, user_status, first_run,"
+    "key, title, company, location, url, source, source_label, job_type_override, score, times_seen, closed,"
+    " status, user_status, first_run,"
     " COALESCE(json_extract(score_breakdown_json, '$.flags.needs_sponsorship_or_citizenship'), 0) AS needs_sponsorship"
 )
 
@@ -404,9 +419,10 @@ def _summary(row: sqlite3.Row, rank: int | None, latest_run_id: int | None) -> d
     return {
         "rank": rank, "score": row["score"], "title": row["title"], "company": row["company"],
         "location": row["location"], "url": safe_url(row["url"]), "source": row["source"],
+        "source_label": row["source_label"] or "",
         "new": row["first_run"] is not None and row["first_run"] == latest_run_id,
         "times_seen": row["times_seen"], "closed": bool(row["closed"]), "status": row["status"],
-        "user_status": row["user_status"], "job_type": job_type(row["title"]), "key": row["key"], "needs_sponsorship": bool(row["needs_sponsorship"]),
+        "user_status": row["user_status"], "job_type": row["job_type_override"] or job_type(row["title"]), "key": row["key"], "needs_sponsorship": bool(row["needs_sponsorship"]),
     }
 
 
@@ -421,20 +437,27 @@ def list_jobs(
     exclude_new: bool = False,
     source: str | None = None,
     q: str | None = None,
+    type_filter: str | None = None,
     limit: int = 200,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
-    """Ranked job rows (best score first) with optional filters."""
+    """Ranked job rows (best score first) with optional filters.
+
+    Jobs the owner added are exempt from the new-only and job-type filters and are fetched ahead of
+    the limit, so a low score can never push them off the list.
+    """
     latest = conn.execute("SELECT MAX(id) AS id FROM runs").fetchone()["id"]
     where, args = ["1=1"], []
     if min_score is not None:
         where.append("score >= ?")
         args.append(min_score)
     if new_only:
-        where.append("first_run = ?")
+        where.append(f"(first_run = ? OR {_OWNER_ADDED_SQL})")
         args.append(latest)
     if hide_closed:
         where.append("closed = 0")
+    # Non-US jobs never show as new; jobs the owner already set a status on stay visible.
+    where.append("(user_status != 'new' OR is_us_job(location, source))")
     if status:
         where.append("status = ?")
         args.append(status)
@@ -446,15 +469,19 @@ def list_jobs(
     if source:
         where.append("source = ?")
         args.append(source)
+    if type_filter:
+        where.append(f"({_JOB_TYPE_SQL} = ? OR {_OWNER_ADDED_SQL})")
+        args.append(type_filter)
     if q:
         where.append("(title LIKE ? ESCAPE '\\' OR company LIKE ? ESCAPE '\\')")
         pattern = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         args += [pattern, pattern]
     rows = conn.execute(
         f"SELECT {_SUMMARY_COLUMNS} FROM jobs WHERE {' AND '.join(where)}"
-        " ORDER BY score DESC, last_run DESC, title ASC LIMIT ? OFFSET ?",
+        f" ORDER BY ({_OWNER_ADDED_SQL}) DESC, score DESC, last_run DESC, title ASC LIMIT ? OFFSET ?",
         (*args, limit, offset),
     ).fetchall()
+    rows.sort(key=lambda row: -(row["score"] or 0))  # stable: owner-added jobs were kept, now rank by score
     return [_summary(row, offset + index, latest) for index, row in enumerate(rows, start=1)]
 
 
@@ -487,8 +514,16 @@ def overview_counts(conn: sqlite3.Connection) -> dict[str, int]:
     }
 
 
-def insert_added_job(conn: sqlite3.Connection, item: RawListing, board: str | None) -> tuple[str, bool]:
-    """Store a job the owner added by URL or text. Returns (key, created); a known job is reused."""
+def insert_added_job(
+    conn: sqlite3.Connection, item: RawListing, board: str | None,
+    source_label: str | None = None, job_type_override: str | None = None,
+) -> tuple[str, bool]:
+    """Store a job the owner added by URL or text. Returns (key, created); a known job is reused.
+
+    `source_label` and `job_type_override` are what the owner typed in the manual form (None = not given).
+    """
+    if job_type_override is not None and job_type_override not in JOB_TYPES:
+        raise ValueError(f"job type must be one of {JOB_TYPES}")
     alias_list = listing_aliases(item)
     existing = find_job_key(conn, alias_list)
     if existing:
@@ -496,9 +531,10 @@ def insert_added_job(conn: sqlite3.Connection, item: RawListing, board: str | No
     key = job_key(item.source, item.source_id)
     conn.execute(
         "INSERT INTO jobs (key, title, company, location, url, canonical_url, source, source_id, description,"
-        " status, times_seen, closed, board) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'seen', 1, 0, ?)",
+        " status, times_seen, closed, board, source_label, job_type_override)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'seen', 1, 0, ?, ?, ?)",
         (key, item.title, item.company, item.location, item.url, canonical_url(item.url), item.source,
-         item.source_id, item.description, board),
+         item.source_id, item.description, board, source_label or None, job_type_override),
     )
     add_aliases(conn, key, alias_list)
     return key, True
@@ -623,14 +659,15 @@ def set_user_status(conn: sqlite3.Connection, key: str, user_status: str) -> boo
 def get_job_detail(conn: sqlite3.Connection, key: str) -> dict[str, Any] | None:
     """What the JD drawer shows: the listing, the extracted description (if read), and the score breakdown."""
     row = conn.execute(
-        "SELECT key, title, company, location, url, source, description, jd_json, score_breakdown_json, score, status FROM jobs WHERE key = ?",
+        "SELECT key, title, company, location, url, source, source_label, description, jd_json, score_breakdown_json, score, status FROM jobs WHERE key = ?",
         (key,),
     ).fetchone()
     if row is None:
         return None
     return {
         "key": row["key"], "title": row["title"], "company": row["company"], "location": row["location"],
-        "url": safe_url(row["url"]), "source": row["source"], "score": row["score"], "status": row["status"],
+        "url": safe_url(row["url"]), "source": row["source"], "source_label": row["source_label"] or "",
+        "score": row["score"], "status": row["status"],
         "read": row["jd_json"] is not None, "jd": json.loads(row["jd_json"]) if row["jd_json"] else None,
         "description": row["description"] or "",
         "score_breakdown": json.loads(row["score_breakdown_json"]) if row["score_breakdown_json"] else None,

@@ -38,8 +38,13 @@ def make_client() -> ScoutClient:
 def add_job(
     url: str | None = None, text: str | None = None, title: str | None = None,
     company: str | None = None, location: str | None = None,
+    source_label: str | None = None, job_type: str | None = None,
 ) -> dict[str, Any]:
-    """Add a job from pasted text or a URL, read it, and return its summary. Raises AddJobError."""
+    """Add a job from pasted text or a URL, read it, and return its summary. Raises AddJobError.
+
+    Title, company, location, source and type are what the owner typed in the manual form; they apply
+    to pasted text only (a link is read for its own details).
+    """
     url, text = (url or "").strip(), (text or "").strip()
     if not url and not text:
         raise AddJobError("Provide a job URL or the job description text", status=422)
@@ -53,7 +58,8 @@ def add_job(
             title=(title or _first_line(text)).strip(), company=(company or "Unknown").strip(),
             location=(location or "").strip(), description=text, url=url,
         )
-        return _store_and_read(item, Prefetched(text, "pasted-text"))
+        manual = {"source_label": (source_label or "").strip() or None, "job_type": job_type}
+        return _store_and_read(item, Prefetched(text, "pasted-text"), manual=manual)
     ref = parse_ats_url(url)
     return _add_ats(ref) if ref else _add_web(url)
 
@@ -122,10 +128,14 @@ def _host(url: str) -> str:
 
 
 def _store_and_read(
-    item: RawListing, prefetched: Prefetched | None, offer_add_board: dict[str, str] | None = None
+    item: RawListing, prefetched: Prefetched | None, offer_add_board: dict[str, str] | None = None,
+    manual: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
+    manual = manual or {}
     with db.connect() as conn:
-        key, created = db.insert_added_job(conn, item, item.board)
+        key, created = db.insert_added_job(
+            conn, item, item.board, source_label=manual.get("source_label"), job_type_override=manual.get("job_type"),
+        )
     jd = reader.read_job(key, prefetched=prefetched)  # a job already read comes back from cache
     with db.connect() as conn:
         summary = db.get_job_summary(conn, key)

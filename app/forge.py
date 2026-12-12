@@ -11,7 +11,7 @@ from app.profile import Profile, load_profile
 from app.scout.boards import load_boards
 from app.scout.dedup import collapse
 from app.scout.http import ScoutClient
-from app.scout.location import is_us_listing
+from app.scout.location import is_us_job
 from app.scout.models import RawListing
 from app.scout.scoring import score_listing
 from app.scout.sources import SOURCES, fetch_all
@@ -160,8 +160,8 @@ def _scan(run_id: int) -> dict[str, Any]:
 
 
 def _eligible(listing: RawListing, profile: Profile) -> bool:
-    """US (or unknown) location, a title, and not older than the max posting age."""
-    if not listing.title or not is_us_listing(listing.location):
+    """A clearly US (or remote-US) location, a title, and not older than the max posting age."""
+    if not listing.title or not is_us_job(listing.location, listing.source):
         return False
     created = _parse_date(listing.created)
     return created is None or datetime.now(UTC) - created <= timedelta(days=profile.max_age_days)

@@ -188,6 +188,12 @@ def test_every_page_works_end_to_end(live: dict[str, Any], browser: Any) -> None
     web.gate.set()
     finished_scan()
     page.wait_for_selector("#jobs-table tbody tr")
+    # New jobs show temporary (internship/co-op) jobs only by default; "all types" shows every job
+    assert page.input_value("#filter-type") == "temporary"
+    wait_until(lambda: row_count() == 1)
+    assert "Intern" in page.inner_text("#jobs-table tbody tr td:nth-child(3)")
+    page.select_option("#filter-type", "")
+    wait_until(lambda: row_count() == 3)
     assert {c.get_attribute("data-source") for c in page.query_selector_all(".source-chip.done")} == {"greenhouse", "lever", "remoteok"}
     rows = page.query_selector_all("#jobs-table tbody tr")
     assert len(rows) == 3  # the sales role and the office manager do not pass the first cut
@@ -210,6 +216,8 @@ def test_every_page_works_end_to_end(live: dict[str, Any], browser: Any) -> None
     page.wait_for_timeout(300)
     page.reload()
     page.wait_for_selector("#other-table tbody tr")
+    page.select_option("#filter-type", "")  # a reload returns to the temporary-only default
+    page.wait_for_timeout(400)
     # a job with a status other than "new" moves to the "Other jobs" section, and can be filtered by status
     assert page.query_selector(f"#jobs-table tr[data-key='{first_key}']") is None
     assert page.query_selector(f"#other-table tr[data-key='{first_key}'] select").input_value() == "interested"
@@ -237,6 +245,24 @@ def test_every_page_works_end_to_end(live: dict[str, Any], browser: Any) -> None
     assert len(page.query_selector_all("#jobs-table tbody tr")) == 3
     page.uncheck("#filter-new")
 
+    # sorting: temporary (internship/co-op) jobs come first by default, and every column header re-sorts
+    def column(n: int) -> list[str]:
+        return [r.query_selector(f"td:nth-child({n})").inner_text() for r in page.query_selector_all("#jobs-table tbody tr")]
+    types = column(4)
+    assert "Temporary" in types and types == sorted(types, key=lambda t: t != "Temporary")
+    page.click("#jobs-table th.col-company .sort-btn")
+    companies = column(5)
+    assert companies == sorted(companies, key=str.lower)
+    page.click("#jobs-table th.col-company .sort-btn")
+    assert column(5) == sorted(companies, key=str.lower, reverse=True)
+    page.click("#jobs-table th.col-score .sort-btn")
+    scores = [int(x) for x in column(2)]
+    assert scores == sorted(scores, reverse=True)
+    page.click("#jobs-table th.col-type .sort-btn")
+    assert column(4)[0] == "Temporary"
+    assert page.get_attribute("#jobs-table th.col-type", "aria-sort") == "ascending"
+    page.click("#jobs-table th.col-score .sort-btn")  # back to best score first for the steps below
+
     # job description drawer
     page.click("#jobs-table tbody tr:first-child button:has-text('JD')")
     page.wait_for_selector(".drawer")
@@ -252,10 +278,20 @@ def test_every_page_works_end_to_end(live: dict[str, Any], browser: Any) -> None
     page.click("button:has-text('Paste text instead')")
     page.fill("#paste-text", "Data Scientist, Growth\nWe need Python, SQL and A/B testing.\nRequirements\n- Python and SQL\nUS only.")
     page.fill("#paste-company", "Beta Labs")
+    page.fill("#paste-location", "Boston, MA")
+    page.fill("#paste-source", "Handshake")
+    page.select_option("#paste-type", "permanent")
     page.click("#paste-add")
     page.wait_for_selector("#paste-message .pill.good")
     wait_until(lambda: row_count() == 4)
-    assert "Data Scientist, Growth" in page.inner_text("#jobs-table")
+    pasted = page.inner_text("#jobs-table tbody tr:has-text('Data Scientist, Growth')")
+    assert "Boston, MA" in pasted and "Handshake" in pasted and "Permanent" in pasted
+    assert page.input_value("#paste-location") == "" and page.input_value("#paste-type") == ""
+    # a job you added stays in New jobs even when the type filter would hide it
+    page.select_option("#filter-type", "temporary")
+    page.wait_for_selector("#jobs-table tbody tr:has-text('Data Scientist, Growth')")
+    page.select_option("#filter-type", "")
+    wait_until(lambda: row_count() == 4)
     no_overflow("jobs with pasted job")
 
     # --- CV: upload, review, sanitized preview, cost, confirm, build -----------------------------------------

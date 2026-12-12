@@ -6,7 +6,7 @@ import pytest
 
 from app.profile import Profile
 from app.scout import scoring
-from app.scout.location import classify_location, is_us_listing
+from app.scout.location import classify_location, is_us_job, is_us_listing
 from app.scout.models import RawListing
 from app.scout.scoring import detect_level, domain_tokens, role_family, score_listing, skill_hits
 from app.scout.top10 import load_listings, top
@@ -186,7 +186,7 @@ def test_seniority_for_senior_profile() -> None:
 @pytest.mark.parametrize(("location", "kind"), [
     ("San Francisco, CA", "us"), ("Boston, Massachusetts", "us"), ("New York, NY", "us"), ("Austin, TX or Remote", "remote_us"),
     ("Remote - US", "remote_us"), ("US Remote", "remote_us"), ("Remote (USA)", "remote_us"), ("United States", "us"),
-    ("New Mexico, USA", "us"), ("Remote", "remote"), ("Worldwide", "unknown"), ("", "unknown"), ("Boston", "unknown"),
+    ("New Mexico, USA", "us"), ("Remote", "remote"), ("Worldwide", "unknown"), ("", "unknown"), ("Boston", "us"), ("Chicago", "us"),
     ("London, UK", "non_us"), ("Remote - Europe", "non_us"), ("Bangalore, IN", "non_us"), ("Toronto, Canada", "non_us"),
     ("Remote, EMEA", "non_us"), ("Berlin", "non_us"), ("US or Canada", "us"),
 ])
@@ -196,9 +196,9 @@ def test_classify_location(location: str, kind: str) -> None:
 
 def test_location_credit_levels() -> None:
     credit = {loc: score_listing(listing("ML Engineer", loc), PROFILE, "first_cut")["breakdown"]["location"]["fraction"]
-              for loc in ("Boston, MA", "Remote - US", "Remote", "Boston", "London, UK")}
-    assert credit == {"Boston, MA": 1.0, "Remote - US": 1.0, "Remote": 0.75, "Boston": 0.5, "London, UK": 0.0}
-    assert is_us_listing("Boston") and not is_us_listing("London, UK")
+              for loc in ("Boston, MA", "Remote - US", "Remote", "Somewhere", "London, UK")}
+    assert credit == {"Boston, MA": 1.0, "Remote - US": 1.0, "Remote": 0.75, "Somewhere": 0.5, "London, UK": 0.0}
+    assert is_us_listing("Somewhere") and not is_us_listing("London, UK")
 
 
 # --- guards ---------------------------------------------------------------------
@@ -215,3 +215,23 @@ def test_relevance_gate_caps_at_38(monkeypatch: pytest.MonkeyPatch) -> None:
     result = score_listing(listing("Mechanical Engineer Intern"), PROFILE, "first_cut")
     assert result["flags"]["domain_anchor"] is False and result["score"] == 38
     assert result["breakdown"]["gate_capped"] is True
+
+
+def test_software_engineer_titles_are_in_domain() -> None:
+    for title in ("Software Engineer", "Software Engineering Intern", "SWE Intern", "Senior Software Engineer, Backend"):
+        found = score_listing(listing(title, "Palo Alto, CA"), PROFILE, "first_cut")
+        assert found["breakdown"]["title"]["overlap"] == ["swe"] or "swe" in found["breakdown"]["title"]["overlap"], title
+    for item, result in groups()["software"]:
+        assert result["score"] >= PROFILE.first_cut, (item.title, result["score"])
+
+
+@pytest.mark.parametrize(("location", "source", "keep"), [
+    ("San Francisco, CA", "greenhouse", True), ("Chicago", "greenhouse", True), ("Remote - US", "remoteok", True),
+    ("Remote, Canada, UK, USA", "jobicy", True), ("Hayes Valley, San Francisco", "adzuna", True),
+    ("Plano, Collin County", "adzuna", True), ("Kuwait City, Kuwait", "greenhouse", False),
+    ("Doha, Qatar", "greenhouse", False), ("Belgrade, Serbia", "greenhouse", False), ("London, UK", "greenhouse", False),
+    ("Remote", "remoteok", False), ("Worldwide", "remotive", False), ("N/A", "greenhouse", False),
+    ("", "lever", False), ("Toronto, Canada", "adzuna", False), ("", "web", True), ("London, UK", "web", True), ("", "pasted", True),
+])
+def test_is_us_job_is_strict(location: str, source: str, keep: bool) -> None:
+    assert is_us_job(location, source) is keep

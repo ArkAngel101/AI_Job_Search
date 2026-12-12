@@ -87,6 +87,7 @@ def jobs(
     exclude_new: bool = False,
     source: Annotated[str | None, Query(max_length=40)] = None,
     q: Annotated[str | None, Query(max_length=100)] = None,
+    job_type: Literal["temporary", "permanent"] | None = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 200,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[dict[str, Any]]:
@@ -94,7 +95,8 @@ def jobs(
     with db.connect() as conn:
         return db.list_jobs(
             conn, min_score=min_score, new_only=new_only, hide_closed=hide_closed, status=status,
-            user_status=user_status, exclude_new=exclude_new, source=source, q=q, limit=limit, offset=offset,
+            user_status=user_status, exclude_new=exclude_new, source=source, q=q, type_filter=job_type,
+            limit=limit, offset=offset,
         )
 
 
@@ -113,6 +115,8 @@ class AddJobRequest(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     company: str | None = Field(default=None, max_length=200)
     location: str | None = Field(default=None, max_length=200)
+    source: str | None = Field(default=None, max_length=60)  # e.g. "LinkedIn"; shown in the Source column
+    job_type: Literal["temporary", "permanent"] | None = None  # None = decide from the title
 
     @model_validator(mode="after")
     def need_url_or_text(self) -> "AddJobRequest":
@@ -125,7 +129,8 @@ class AddJobRequest(BaseModel):
 def add_job_endpoint(body: AddJobRequest) -> dict[str, Any] | JSONResponse:
     """Add a job by pasted URL or text; Job Reader reads it (no LLM)."""
     try:
-        return add_job(body.url, body.text, body.title, body.company, body.location)
+        return add_job(body.url, body.text, body.title, body.company, body.location,
+                       source_label=body.source, job_type=body.job_type)
     except AddJobError as exc:
         return JSONResponse({"detail": str(exc), "needs_text": exc.needs_text}, status_code=exc.status)
 
